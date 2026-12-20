@@ -1,9 +1,12 @@
 # arbiter
 
-Static approval page.  A request travels in the URL fragment; the page shows
-it, signs SHA-256 of its exact bytes with a passkey, and posts the WebAuthn
-assertion to the ntfy topic named in the request.  The host verifies the
-signature; this page and ntfy are untrusted transport.
+A static approval page. The caller sends a request in the URL fragment.
+The page shows the request and sends the decision to ntfy. A successful
+send only means ntfy accepted the reply. The caller checks the signature
+and expiry and decides whether to act.
 
-Design and host-side tool: `docs/projects/261116-sudo-tiers/` in
-[uraj](https://github.com/wenxin-wang/uraj).
+Run `node --test test.mjs` with Node 24 to try both buttons offline.
+The tests use the page's script with a simulated browser, passkey and
+network. They use real compression and hashing.
+
+See the [original caller in uraj](https://github.com/wenxin-wang/uraj/tree/main/exp/sudo-tiers-approval_20261116).
