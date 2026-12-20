@@ -9,8 +9,6 @@ Run `node --test test.mjs` with Node 24 to try both buttons offline.
 The tests use the page's script with a simulated browser, passkey and
 network. They use real compression and hashing.
 
-See the [original caller in uraj](https://github.com/wenxin-wang/uraj/tree/main/exp/sudo-tiers-approval_20261116).
-
 ## Follow one request through [index.html](index.html)
 
 Change the target or add a condition. The page shows every extra field
@@ -60,7 +58,8 @@ Supply at least one more field. Use a flat object with unique, nonblank,
 single-line names. Values can be text, lists of text or decimal integers
 from 0 through 9007199254740991 without fractions or exponents.
 
-The existing `#register=` flow accepts the same ntfy reply address format.
+For registration, put the ntfy reply address after `#register=`. Compare the
+public key fingerprints on the phone and computer before saving the key.
 
 ## What the caller must check
 
