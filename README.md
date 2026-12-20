@@ -1,5 +1,7 @@
 # arbiter
 
+[从登记公钥到批准一次请求](docs/approval-flow.md) · A walkthrough in Chinese
+
 A static approval page. The caller sends a request in the URL fragment.
 The page shows the request and sends the decision to ntfy. A successful
 send only means ntfy accepted the reply. The caller checks the signature
