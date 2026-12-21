@@ -127,34 +127,27 @@ test("keeps ordinary formatting and separates list items", async () => {
   assert.equal(page.buttons().length, 2);
 });
 
-test("approval signs the exact JSON bytes and posts the assertion", async () => {
-  const raw = JSON.stringify({ ...demo, credentials: ["AQI", "-_8"] }, null, 2) + "\n";
-  const page = await openPage(pack(raw));
-  assert.equal(page.signs.length, 0);
-  await page.click("批准");
-  assert.equal(page.signs.length, 1);
-  const [key] = page.signs;
-  assert.deepEqual(Buffer.from(key.challenge), createHash("sha256").update(raw).digest());
-  assert.equal(key.rpId, "arbiter.wenxinwang.me");
-  assert.equal(key.userVerification, "required");
-  assert.deepEqual(Array.from(key.allowCredentials, c => [c.type, ...new Uint8Array(c.id)]),
-                   [["public-key", 1, 2], ["public-key", 251, 255]]);
-  assert.deepEqual(page.posts, [{ url: demo.reply, method: "POST", body: {
-    type: "approve", id: "demo", credentialId: "AQI",
-    authenticatorData: "-w", clientDataJSON: "_w", signature: "AwQ",
-  } }]);
-  assert.match(page.app.textContent, /回复已发出/);
-});
-
-test("rejection posts only the decision and id without signing", async () => {
-  const page = await openPage();
-  await page.click("拒绝");
-  assert.equal(page.signs.length, 0);
-  assert.deepEqual(page.posts, [{
-    url: demo.reply, method: "POST", body: { type: "reject", id: "demo" },
-  }]);
-  assert.match(page.app.textContent, /回复已发出/);
-});
+for (const [button, type] of [["批准", "approve"], ["拒绝", "reject"]]) {
+  test(type + " signs the decision and exact JSON bytes", async () => {
+    const raw = JSON.stringify({ ...demo, credentials: ["AQI", "-_8"] }, null, 2) + "\n";
+    const page = await openPage(pack(raw));
+    assert.equal(page.signs.length, 0);
+    await page.click(button);
+    assert.equal(page.signs.length, 1);
+    const [key] = page.signs;
+    const input = type === "approve" ? raw : "arbiter:reject\x00" + raw;
+    assert.deepEqual(Buffer.from(key.challenge), createHash("sha256").update(input).digest());
+    assert.equal(key.rpId, "arbiter.wenxinwang.me");
+    assert.equal(key.userVerification, "required");
+    assert.deepEqual(Array.from(key.allowCredentials, c => [c.type, ...new Uint8Array(c.id)]),
+                     [["public-key", 1, 2], ["public-key", 251, 255]]);
+    assert.deepEqual(page.posts, [{ url: demo.reply, method: "POST", body: {
+      type, id: "demo", credentialId: "AQI",
+      authenticatorData: "-w", clientDataJSON: "_w", signature: "AwQ",
+    } }]);
+    assert.match(page.app.textContent, /回复已发出/);
+  });
+}
 
 // With a lossy decoder this would be accepted as a string containing U+FFFD.
 const invalidText = Buffer.concat([Buffer.from('{"extra":"'), Buffer.from([255]),
@@ -198,29 +191,41 @@ test("also checks the destination before registration", async () => {
   assert.equal(page.buttons().length, 0);
 });
 
-for (const when of ["before clicking", "while signing"]) {
-  test("stops if the request expires " + when, async () => {
-    const deadline = demo.expires * 1000;
-    let clock = deadline - 1;
-    const page = await openPage(pack(demo), {
-      now: () => clock, onSign: () => { clock = deadline; },
+for (const button of ["批准", "拒绝"]) {
+  for (const when of ["before clicking", "while signing"]) {
+    test(button + " stops if the request expires " + when, async () => {
+      const deadline = demo.expires * 1000;
+      let clock = deadline - 1;
+      const page = await openPage(pack(demo), {
+        now: () => clock, onSign: () => { clock = deadline; },
+      });
+      if (when === "before clicking") clock = deadline;
+      await page.click(button);
+      assert.equal(page.signs.length, when === "before clicking" ? 0 : 1);
+      assert.equal(page.posts.length, 0);
+      assert.ok(page.hasStatus("bad"));
     });
-    if (when === "before clicking") clock = deadline;
-    await page.click("批准");
-    assert.equal(page.signs.length, when === "before clicking" ? 0 : 1);
+  }
+
+  test(button + " cannot be resent after expiry", async () => {
+    let clock = demo.expires * 1000 - 1;
+    const page = await openPage(undefined, { failPost: true, now: () => clock });
+    await page.click(button);
+    clock++;
+    await page.click("重发同一份回复");
+    assert.equal(page.posts.length, 1);
+    assert.match(page.app.textContent, /已过期/);
+  });
+
+  test(button + " cancellation leaves the choice open", async () => {
+    const page = await openPage(undefined, { cancel: true });
+    await page.click(button);
+    assert.equal(page.signs.length, 1);
     assert.equal(page.posts.length, 0);
     assert.ok(page.hasStatus("bad"));
+    assert.equal(page.buttons().length, 2);
   });
 }
-
-test("cancelling a signature leaves the choice open", async () => {
-  const page = await openPage(undefined, { cancel: true });
-  await page.click("批准");
-  assert.equal(page.signs.length, 1);
-  assert.equal(page.posts.length, 0);
-  assert.ok(page.hasStatus("bad"));
-  assert.equal(page.buttons().length, 2);
-});
 
 for (const [reason, options] of [
   ["missing extension", { missing: true }],
@@ -269,20 +274,10 @@ for (const button of ["批准", "拒绝", "创建 passkey"]) {
     assert.equal(page.buttons().length, 0);
     assert.equal(page.posts.length, 2);
     assert.deepEqual(page.posts[0], page.posts[1]);
-    assert.equal(page.signs.length, button === "批准" ? 1 : 0);
+    assert.equal(page.signs.length, register ? 0 : 1);
     assert.equal(page.creates.length, register ? 1 : 0);
   });
 }
-
-test("does not resend expired approvals", async () => {
-  let clock = demo.expires * 1000 - 1;
-  const page = await openPage(undefined, { failPost: true, now: () => clock });
-  await page.click("批准");
-  clock++;
-  await page.click("重发同一份回复");
-  assert.equal(page.posts.length, 1);
-  assert.match(page.app.textContent, /已过期/);
-});
 
 test("an oversized reply has not been sent and cannot be retried", async () => {
   const page = await openPage(pack({ ...demo, id: "x".repeat(4000) }));

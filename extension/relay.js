@@ -14,9 +14,8 @@ function validReply(reply) {
     case "register":
       return fields("credentialId", "publicKey");
     case "approve":
-      return fields("id", "credentialId", "authenticatorData", "clientDataJSON", "signature");
     case "reject":
-      return fields("id");
+      return fields("id", "credentialId", "authenticatorData", "clientDataJSON", "signature");
     default:
       return false;
   }

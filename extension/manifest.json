@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Arbiter",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "只为 Arbiter 审批网页向 ntfy.sh 的临时回复频道发送登记公钥、批准或拒绝。",
   "browser_specific_settings": {
     "gecko": {

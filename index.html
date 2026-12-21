@@ -1,7 +1,7 @@
 <!doctype html>
 <!-- Arbiter approval page.  Requests travel in the URL fragment, which
      the browser never sends to the server.  The page shows the request,
-     signs SHA-256 of its exact bytes with a passkey, and hands the reply
+     signs the decision and exact request bytes with a passkey, and hands the reply
      to the Arbiter Firefox extension for delivery. -->
 <html lang="zh">
 <head>
@@ -233,47 +233,54 @@ function showRequest(req, digest) {
       el("p", {}, "请求摘要（前 16 位）：" + b64url(digest).slice(0, 16))));
 }
 
-async function sign(req, digest) {
+async function sign(req, type, challenge) {
   const cred = await navigator.credentials.get({publicKey: {
-    challenge: digest,
+    challenge,
     rpId: location.hostname,
     userVerification: "required",
     allowCredentials: req.allowCredentials,
   }});
   const r = cred.response;
   return {
-    type: "approve", id: req.id, credentialId: b64url(cred.rawId),
+    type, id: req.id, credentialId: b64url(cred.rawId),
     authenticatorData: b64url(r.authenticatorData),
     clientDataJSON: b64url(r.clientDataJSON),
     signature: b64url(r.signature)
   };
 }
 
-// #r=<base64url(deflate-raw(request JSON))>: show, then sign or reject.
+// #r=<base64url(deflate-raw(request JSON))>: show, then sign the decision.
 async function approve(packed) {
   const raw = await inflate(unb64url(packed));
   const req = readRequest(raw);
-  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", raw));
-
+  // Keep the original approval challenge. The rejection input cannot be
+  // valid request JSON, so changing the reply type invalidates the assertion.
+  const digest = await crypto.subtle.digest("SHA-256", raw);
+  const rejection = await new Blob(["arbiter:reject\0", raw]).arrayBuffer();
+  const challenges = {
+    approve: digest,
+    reject: await crypto.subtle.digest("SHA-256", rejection),
+  };
   showRequest(req, digest);
 
   const expired = () => Date.now() >= req.expires * 1000;
   if (!expired()) await relay({check: true});
-  if (expired()) return status("请求已过期，不能批准。", "bad");
+  if (expired()) return status("请求已过期，不能回复。", "bad");
 
   const yes = el("button", {}, "批准");
   const no = el("button", {}, "拒绝");
-  app.append(el("div", {}, yes, no));
-  yes.onclick = () => respond(true);
-  no.onclick = () => respond(false);
+  app.append(el("p", {}, "批准和拒绝都需要用通行密钥确认。"), el("div", {}, yes, no));
+  yes.onclick = () => respond("approve");
+  no.onclick = () => respond("reject");
 
-  async function respond(approved) {
+  async function respond(type) {
     yes.disabled = no.disabled = true;
     try {
       if (expired()) throw new Error("请求已过期。");
-      const body = approved ? await sign(req, digest) : {type: "reject", id: req.id};
+      const body = await sign(req, type, challenges[type]);
       if (expired()) throw new Error("请求已过期。");
-      await sendReply(req.reply, body, approved ? "批准回复已发出。" : "拒绝回复已发出。", expired);
+      const sent = type === "approve" ? "批准回复已发出。" : "拒绝回复已发出。";
+      await sendReply(req.reply, body, sent, expired);
     } catch (e) {
       status("回复失败：" + e, "bad");
       yes.disabled = no.disabled = expired();

@@ -12,7 +12,8 @@ const replies = [
   {type: "register", credentialId: "AQI", publicKey: "AwQ"},
   {type: "approve", id: "test_1-A", credentialId: "AQI", authenticatorData: "-w",
    clientDataJSON: "_w", signature: "AwQ"},
-  {type: "reject", id: "demo"},
+  {type: "reject", id: "demo", credentialId: "AQI", authenticatorData: "-w",
+   clientDataJSON: "AA", signature: "BAY"},
 ];
 const message = {url, reply: replies[2]};
 
@@ -76,7 +77,8 @@ test("send exactly the three page reply shapes with restricted POST options", as
 
 test("reject malformed messages, destinations and reply fields before checking permissions", async () => {
   const {send, checks, posts} = relay();
-  const invalid = [null, [], {}, {check: 1}, {...message, check: true}, {...message, extra: 1},
+  const invalid = [{url, reply: {type: "reject", id: "demo"}}, null, [], {},
+                   {check: 1}, {...message, check: true}, {...message, extra: 1},
                    Object.assign([], message), {topic, reply: message.reply}];
   for (const bad of [[url], topic, url.toUpperCase(), url.slice(0, -1), url + "0", url + "/",
                      url + "?q", url + "#f", url.replace("https:", "http:"), url.replace("sh/", "sh.example/"),
@@ -100,7 +102,7 @@ test("reject malformed messages, destinations and reply fields before checking p
 
 test("4096 bytes includes the JSON envelope", async () => {
   const {send, posts} = relay();
-  const reply = {type: "reject", id: ""};
+  const reply = {...message.reply, id: ""};
   reply.id = "a".repeat(4096 - Buffer.byteLength(JSON.stringify(reply)));
   assert.equal(await send({url, reply}), "ok");
   reply.id += "a";

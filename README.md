@@ -2,15 +2,17 @@
 
 [从登记公钥到批准一次请求](docs/approval-flow.md) · A walkthrough in Chinese
 
-The static page displays the request and uses a passkey to sign approvals.
+The static page displays the request and uses a passkey to sign both decisions.
 The [Arbiter Firefox extension](extension/) delivers replies because
 [ntfy.sh rejects direct publishing from other sites](https://docs.ntfy.sh/publish/#publishing-from-a-website).
 The caller must verify the signature and check expiry before acting.
 
 On the phone, subscribe to the caller's notification topic in the ntfy app.
-Open links in Firefox with Arbiter 0.3.0 installed and access granted to
+Open links in Firefox with Arbiter 0.3.1 installed and access granted to
 `arbiter.wenxinwang.me` and `ntfy.sh`. Upgrade from 0.2.0, which takes over
-the page. The computer needs no extension.
+the page, or 0.3.0, which cannot relay a signed rejection. The computer
+needs no extension. Update the caller first. An old caller may accept
+unsigned rejections even when the phone signs them.
 
 Run `node --test test.mjs relay.test.mjs` with Node 24 for offline tests
 with a simulated browser, passkey and network. To package for signing,
@@ -36,16 +38,15 @@ as plain text. The example request and both replies use fictitious data.
    four required fields below from the conditions to show.
 2. `showRequest()` displays the conditions, ID, expiry, reply address and
    a short digest. Only the credential list stays hidden.
-3. Approve calls `sign()` with SHA-256 of the original bytes as the WebAuthn
-   challenge. Even an extra space in the JSON changes it. Reject skips
-   the passkey. The extension POSTs one of these replies.
+3. Both buttons call `sign()` with user verification required. The WebAuthn
+   challenge depends on the decision. The extension POSTs one of these replies.
 
 ```json
 {"type":"approve","id":"demo","credentialId":"AQI","authenticatorData":"-w","clientDataJSON":"_w","signature":"AwQ"}
 ```
 
 ```json
-{"type":"reject","id":"demo"}
+{"type":"reject","id":"demo","credentialId":"AQI","authenticatorData":"-w","clientDataJSON":"AA","signature":"BQY"}
 ```
 
 ## What the caller supplies
@@ -86,6 +87,15 @@ Verify the source, save the exact request bytes and authorize only the
 terms shown. Protect the page and key registration. Check the
 [WebAuthn assertion](https://www.w3.org/TR/webauthn-3/#sctn-verifying-assertion)
 against the saved request, registered key, expected origin and RP ID.
-Require user verification and accept an unexpired approval only once.
-Rejections are unsigned. Someone with the link and write access to the
-reply topic can end the wait early. A rejection cannot establish who sent it.
+Require user presence and verification for both decisions. Recompute the
+challenge using the original UTF-8 JSON bytes, including any whitespace.
+
+| Reply type | WebAuthn challenge (32 bytes) |
+| --- | --- |
+| `approve` | SHA-256 of the original bytes |
+| `reject` | SHA-256 of ASCII `arbiter:reject`, one zero byte (0x00) and the original bytes, concatenated in that order |
+
+Ignore unknown types, unmatched IDs and missing or invalid signatures.
+Keep waiting until the first valid decision or expiry. A valid rejection
+ends the wait. Only an unexpired, verified approval can authorize action,
+and it can do so only once.
