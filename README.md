@@ -1,13 +1,20 @@
 # arbiter
 
-A static approval page. The caller sends a request in the URL fragment.
-The page shows the request and sends the decision to ntfy. A successful
-send only means ntfy accepted the reply. The caller checks the signature
-and expiry and decides whether to act.
+[从登记公钥到批准一次请求](docs/approval-flow.md) · A walkthrough in Chinese
 
-Run `node --test test.mjs` with Node 24 to try both buttons offline.
-The tests use the page's script with a simulated browser, passkey and
-network. They use real compression and hashing.
+The static page displays the request and uses a passkey to sign approvals.
+The [Arbiter Firefox extension](extension/) delivers replies because
+[ntfy.sh rejects direct publishing from other sites](https://docs.ntfy.sh/publish/#publishing-from-a-website).
+Only the caller verifies the signature, checks expiry and decides whether to act.
+
+On the phone, subscribe to the caller's notification topic in the ntfy app.
+Open links in Firefox with Arbiter 0.3.0 installed and access granted to
+`arbiter.wenxinwang.me` and `ntfy.sh`. Upgrade from 0.2.0, which takes over
+the page. The computer needs no extension.
+
+Run `node --test test.mjs relay.test.mjs` with Node 24 for offline tests
+with a simulated browser, passkey and network. To package for signing,
+zip the contents of `extension/` with `manifest.json` at the archive root.
 
 ## Follow one request through [index.html](index.html)
 
@@ -18,7 +25,7 @@ as plain text. The example request and both replies use fictitious data.
 {
   "id": "demo",
   "expires": 2000000000,
-  "reply": "https://ntfy.sh/example",
+  "reply": "https://ntfy.sh/arbiter-reply-0123456789abcdef01234567",
   "credentials": ["AQI"],
   "目标": "测试机乙",
   "用途": "读取日志"
@@ -31,7 +38,7 @@ as plain text. The example request and both replies use fictitious data.
    a short digest. Only the credential list stays hidden.
 3. Approve calls `sign()` with SHA-256 of the original bytes as the WebAuthn
    challenge. Even an extra space in the JSON changes it. Reject skips
-   the passkey. The page POSTs one of these replies.
+   the passkey. The extension POSTs one of these replies.
 
 ```json
 {"type":"approve","id":"demo","credentialId":"AQI","authenticatorData":"-w","clientDataJSON":"_w","signature":"AwQ"}
@@ -47,7 +54,7 @@ as plain text. The example request and both replies use fictitious data.
 | --- | --- |
 | id | Fresh unpredictable request ID using letters A–Z, a–z, digits, underscores or hyphens |
 | expires | Expiry in whole Unix seconds, checked on load, on click and after signing |
-| reply | https://ntfy.sh/ followed by a topic using the same character set as the ID |
+| reply | `https://ntfy.sh/arbiter-reply-` followed by 12 fresh random bytes encoded as 24 lowercase hex digits |
 | credentials | Nonempty list of registered credential IDs in unpadded base64url, used only to select passkeys |
 
 Use a single `#r=` parameter containing unpadded base64url of the raw
@@ -58,8 +65,15 @@ Supply at least one more field. Use a flat object with unique, nonblank,
 single-line names. Values can be text, lists of text or decimal integers
 from 0 through 9007199254740991 without fractions or exponents.
 
-For registration, put the ntfy reply address after `#register=`. Compare the
-public key fingerprints on the phone and computer before saving the key.
+For registration, put a fresh reply address of the same form after
+`#register=`. The reply contains `type` (`register`), `credentialId` and
+`publicKey` (base64url of the DER SubjectPublicKeyInfo). Compare the first
+16 characters of the base64url SHA-256 digest of those DER bytes on the
+phone and computer before saving the key.
+
+Listen on the temporary reply topic for this operation only. Keep each
+reply within 4096 UTF-8 bytes including the JSON envelope. A successful
+send means ntfy accepted the message. A retry may deliver it twice.
 
 ## What the caller must check
 
