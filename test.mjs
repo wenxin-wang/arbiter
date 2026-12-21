@@ -82,7 +82,7 @@ async function openPage(packed = pack(demo), {
   // Page and content script share the DOM but not globals or network access.
   await runInNewContext(script, {
     ...dom, Date: class extends Date { static now() { return now(); } },
-    atob, btoa, Blob, crypto, DecompressionStream, TextDecoder, URLSearchParams,
+    atob, btoa, Blob, crypto, DecompressionStream, TextDecoder, TextEncoder, URLSearchParams,
     setTimeout: setImmediate, clearTimeout: clearImmediate,
     navigator: { credentials: { create, get } },
   });
@@ -232,6 +232,7 @@ for (const [reason, options] of [
   test("blocks both flows before using a passkey: " + reason, async () => {
     for (const register of [false, true]) {
       const page = await openPage(register ? demo.reply : pack(demo), { register, ...options });
+      assert.ok(page.app.textContent.includes(demo.reply));
       assert.match(page.app.textContent, options.denied ? /ntfy\.sh/ : /Firefox/);
       assert.equal(page.buttons().length, 0);
       assert.equal(page.posts.length, 0);
@@ -281,4 +282,12 @@ test("does not resend expired approvals", async () => {
   await page.click("重发同一份回复");
   assert.equal(page.posts.length, 1);
   assert.match(page.app.textContent, /已过期/);
+});
+
+test("an oversized reply has not been sent and cannot be retried", async () => {
+  const page = await openPage(pack({ ...demo, id: "x".repeat(4000) }));
+  await page.click("批准");
+  assert.match(page.app.textContent, /超过 4096 字节，未发送/);
+  assert.equal(page.posts.length, 0);
+  assert.equal(page.buttons().length, 0);
 });

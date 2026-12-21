@@ -5,7 +5,7 @@
 The static page displays the request and uses a passkey to sign approvals.
 The [Arbiter Firefox extension](extension/) delivers replies because
 [ntfy.sh rejects direct publishing from other sites](https://docs.ntfy.sh/publish/#publishing-from-a-website).
-Only the caller verifies the signature, checks expiry and decides whether to act.
+The caller must verify the signature and check expiry before acting.
 
 On the phone, subscribe to the caller's notification topic in the ntfy app.
 Open links in Firefox with Arbiter 0.3.0 installed and access granted to
@@ -87,4 +87,5 @@ terms shown. Protect the page and key registration. Check the
 [WebAuthn assertion](https://www.w3.org/TR/webauthn-3/#sctn-verifying-assertion)
 against the saved request, registered key, expected origin and RP ID.
 Require user verification and accept an unexpired approval only once.
-Rejections are unsigned.
+Rejections are unsigned. Someone with the link and write access to the
+reply topic can end the wait early. A rejection cannot establish who sent it.

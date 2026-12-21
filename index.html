@@ -87,7 +87,7 @@ function relay(message) {
       document.removeEventListener(name, finish);
       if (event?.detail === "ok") resolve();
       else reject(new Error(event?.detail || (message.check
-        ? "请用 Firefox 打开，安装或更新 Arbiter 扩展，允许它访问本站后刷新。"
+        ? "扩展未响应。请用 Firefox 打开，安装或更新 Arbiter 扩展，允许它访问本站后刷新。"
         : "扩展未响应，回复可能已送达。")));
     }
     const timer = setTimeout(finish, message.check ? 5000 : 20000);
@@ -106,6 +106,8 @@ function checkReply(reply) {
 // Once a reply exists, only retry that same reply. Delivery can succeed
 // even when the acknowledgement is lost.
 async function sendReply(url, reply, success, expired = () => false) {
+  if (new TextEncoder().encode(JSON.stringify(reply)).length > 4096)
+    return status("回复超过 4096 字节，未发送。请在电脑上重新发起请求。", "bad");
   const note = el("p");
   const retry = el("button", {}, "重发同一份回复");
   retry.hidden = true;
@@ -288,7 +290,8 @@ async function main() {
 }
 
 window.addEventListener("hashchange", () => location.reload());
-main().catch(e => { app.replaceChildren(); status(`出错：${e}`, "bad"); });
+app.replaceChildren();
+main().catch(e => status(`出错：${e}`, "bad"));
 </script>
 </body>
 </html>
