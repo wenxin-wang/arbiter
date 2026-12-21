@@ -1,0 +1,41 @@
+{
+  "manifest_version": 3,
+  "name": "Arbiter",
+  "version": "0.3.0",
+  "description": "只为 Arbiter 审批网页向 ntfy.sh 的临时回复频道发送登记公钥、批准或拒绝。",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "arbiter@wenxinwang.me",
+      "strict_min_version": "140.0",
+      "data_collection_permissions": {
+        "required": [
+          "authenticationInfo",
+          "websiteContent"
+        ]
+      }
+    },
+    "gecko_android": {
+      "strict_min_version": "142.0"
+    }
+  },
+  "host_permissions": [
+    "https://ntfy.sh/*",
+    "https://arbiter.wenxinwang.me/*"
+  ],
+  "content_scripts": [
+    {
+      "matches": [
+        "https://arbiter.wenxinwang.me/*"
+      ],
+      "js": [
+        "bridge.js"
+      ],
+      "run_at": "document_start"
+    }
+  ],
+  "background": {
+    "scripts": [
+      "relay.js"
+    ]
+  }
+}

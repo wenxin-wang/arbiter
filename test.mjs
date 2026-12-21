@@ -7,9 +7,12 @@ import { deflateRawSync } from "node:zlib";
 
 const html = readFileSync(new URL("index.html", import.meta.url), "utf8");
 const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
+const bridge = readFileSync(new URL("extension/bridge.js", import.meta.url), "utf8");
+const background = readFileSync(new URL("extension/relay.js", import.meta.url), "utf8");
+const origin = "https://arbiter.wenxinwang.me/";
 const demo = {
   id: "demo", expires: Math.floor(Date.now() / 1000) + 3600,
-  credentials: ["AQI"], reply: "https://ntfy.sh/example",
+  credentials: ["AQI"], reply: "https://ntfy.sh/arbiter-reply-0123456789abcdef01234567",
   目标: "测试机甲",
 };
 
@@ -28,9 +31,17 @@ class Element {
   get nodes() { return [this, ...this.children.flatMap(c => c.nodes ?? [])]; }
 }
 
-async function openPage(packed = pack(demo), { cancel, failPost, now = Date.now, onSign, register } = {}) {
+async function openPage(packed = pack(demo), {
+  cancel, failPost, now = Date.now, onSign, register, missing, denied,
+  base = origin, framed = false,
+} = {}) {
   const app = new Element("div");
-  const signs = [], posts = [];
+  const signs = [], posts = [], creates = [];
+  async function create({ publicKey }) {
+    creates.push(publicKey);
+    return { rawId: Uint8Array.of(1, 2).buffer,
+             response: { getPublicKey: () => Uint8Array.of(3, 4).buffer } };
+  }
   async function get({ publicKey }) {
     signs.push(publicKey);
     onSign?.();
@@ -44,22 +55,40 @@ async function openPage(packed = pack(demo), { cancel, failPost, now = Date.now,
       },
     };
   }
-  async function fetch(url, { method, body }) {
-    posts.push({ url, method, body: JSON.parse(body) });
-    return new Response(null, { status: failPost ? 503 : 200 });
-  }
-
-  // The script's last expression is the promise returned by main().catch(...).
-  await runInNewContext(script, {
-    Date: class extends Date { static now() { return now(); } },
-    atob, btoa, Blob, crypto, DecompressionStream, Response, TextDecoder, URLSearchParams,
-    location: { hostname: "example.test", hash: (register ? "#register=" : "#r=") + packed },
-    document: { getElementById: () => app, createElement: tag => new Element(tag) },
-    navigator: { credentials: { get } }, fetch,
+  const document = Object.assign(new EventTarget(), {
+    getElementById: () => app, createElement: tag => new Element(tag),
   });
-  const buttons = () => app.nodes.filter(e => e.tag === "button" && !e.disabled);
+  const window = new EventTarget();
+  window.top = framed ? {} : window;
+  const location = new URL(base + (register ? "#register=" : "#r=") + packed);
+  const dom = { document, window, location, CustomEvent };
+  let receive;
+  const sender = { id: "test", frameId: 0, url: location.href };
+  const runtime = {
+    id: sender.id, onMessage: { addListener(fn) { receive = fn; } },
+    sendMessage: message => receive(message, sender),
+  };
+  runInNewContext(background, {
+    browser: { runtime, permissions: { contains: async () => !denied } },
+    TextEncoder, AbortSignal,
+    async fetch(url, { method, body }) {
+      posts.push({ url, method, body: JSON.parse(body) });
+      if (failPost && posts.length === 1) return new Response(null, { status: 503 });
+      return Response.json({ id: "sent", topic: new URL(url).pathname.slice(1), message: body });
+    },
+  });
+  if (!missing) runInNewContext(bridge, { ...dom, browser: { runtime } });
+
+  // Page and content script share the DOM but not globals or network access.
+  await runInNewContext(script, {
+    ...dom, Date: class extends Date { static now() { return now(); } },
+    atob, btoa, Blob, crypto, DecompressionStream, TextDecoder, URLSearchParams,
+    setTimeout: setImmediate, clearTimeout: clearImmediate,
+    navigator: { credentials: { create, get } },
+  });
+  const buttons = () => app.nodes.filter(e => e.tag === "button" && !e.disabled && !e.hidden);
   return {
-    app, signs, posts, buttons,
+    app, signs, creates, posts, buttons,
     click: name => buttons().find(b => b.textContent === name).onclick(),
     hasStatus: cls => app.nodes.some(e => e.className?.split(/\s+/).includes(cls)),
   };
@@ -106,7 +135,7 @@ test("approval signs the exact JSON bytes and posts the assertion", async () => 
   assert.equal(page.signs.length, 1);
   const [key] = page.signs;
   assert.deepEqual(Buffer.from(key.challenge), createHash("sha256").update(raw).digest());
-  assert.equal(key.rpId, "example.test");
+  assert.equal(key.rpId, "arbiter.wenxinwang.me");
   assert.equal(key.userVerification, "required");
   assert.deepEqual(Array.from(key.allowCredentials, c => [c.type, ...new Uint8Array(c.id)]),
                    [["public-key", 1, 2], ["public-key", 251, 255]]);
@@ -184,18 +213,72 @@ for (const when of ["before clicking", "while signing"]) {
   });
 }
 
-for (const [reason, button, options] of [
-  ["cancelled signature", "批准", { cancel: true }],
-  ["failed approval POST", "批准", { failPost: true }],
-  ["failed rejection POST", "拒绝", { failPost: true }],
+test("cancelling a signature leaves the choice open", async () => {
+  const page = await openPage(undefined, { cancel: true });
+  await page.click("批准");
+  assert.equal(page.signs.length, 1);
+  assert.equal(page.posts.length, 0);
+  assert.ok(page.hasStatus("bad"));
+  assert.equal(page.buttons().length, 2);
+});
+
+for (const [reason, options] of [
+  ["missing extension", { missing: true }],
+  ["missing permission", { denied: true }],
+  ["iframe", { framed: true }],
+  ["subpath", { base: origin + "other" }],
+  ["other origin", { base: "https://example.test/" }],
 ]) {
-  test("allows retry after " + reason, async () => {
-    const page = await openPage(undefined, options);
-    await page.click(button);
-    assert.equal(page.signs.length, button === "批准" ? 1 : 0);
-    assert.equal(page.posts.length, options.cancel ? 0 : 1);
-    assert.ok(page.hasStatus("bad"));
-    assert.ok(!page.hasStatus("ok"));
-    assert.equal(page.buttons().length, 2);
+  test("blocks both flows before using a passkey: " + reason, async () => {
+    for (const register of [false, true]) {
+      const page = await openPage(register ? demo.reply : pack(demo), { register, ...options });
+      assert.match(page.app.textContent, options.denied ? /ntfy\.sh/ : /Firefox/);
+      assert.equal(page.buttons().length, 0);
+      assert.equal(page.posts.length, 0);
+    }
   });
 }
+
+test("neither flow accepts a notification topic", async () => {
+  const reply = demo.reply.replace("reply-", "");
+  for (const register of [false, true]) {
+    const page = await openPage(register ? reply : pack({ ...demo, reply }), { register });
+    assert.match(page.app.textContent, /回复地址无效/);
+    assert.equal(page.buttons().length, 0);
+  }
+});
+
+for (const button of ["批准", "拒绝", "创建 passkey"]) {
+  test("retries the same reply after a failed send: " + button, async () => {
+    const register = button === "创建 passkey";
+    const page = await openPage(register ? demo.reply : pack(demo), { register, failPost: true });
+    await page.click(button);
+    assert.match(page.app.textContent, /503/);
+    assert.ok(!page.hasStatus("ok"));
+    assert.equal(page.buttons().length, 1);
+    if (register) {
+      assert.deepEqual(page.posts[0], { url: demo.reply, method: "POST", body: {
+        type: "register", credentialId: "AQI", publicKey: "AwQ",
+      } });
+      const fp = createHash("sha256").update(Buffer.from([3, 4])).digest("base64url").slice(0, 16);
+      assert.ok(page.app.textContent.includes(fp));
+    }
+    await page.click("重发同一份回复");
+    assert.ok(page.hasStatus("ok"));
+    assert.equal(page.buttons().length, 0);
+    assert.equal(page.posts.length, 2);
+    assert.deepEqual(page.posts[0], page.posts[1]);
+    assert.equal(page.signs.length, button === "批准" ? 1 : 0);
+    assert.equal(page.creates.length, register ? 1 : 0);
+  });
+}
+
+test("does not resend expired approvals", async () => {
+  let clock = demo.expires * 1000 - 1;
+  const page = await openPage(undefined, { failPost: true, now: () => clock });
+  await page.click("批准");
+  clock++;
+  await page.click("重发同一份回复");
+  assert.equal(page.posts.length, 1);
+  assert.match(page.app.textContent, /已过期/);
+});

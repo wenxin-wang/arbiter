@@ -1,8 +1,8 @@
 <!doctype html>
 <!-- Arbiter approval page.  Requests travel in the URL fragment, which
      the browser never sends to the server.  The page shows the request,
-     signs SHA-256 of its exact bytes with a passkey, and posts the assertion
-     to the ntfy topic named inside the (signed) request. -->
+     signs SHA-256 of its exact bytes with a passkey, and hands the reply
+     to the Arbiter Firefox extension for delivery. -->
 <html lang="zh">
 <head>
 <meta charset="utf-8">
@@ -77,14 +77,62 @@ function status(text, cls) {
   app.append(el("p", {className: cls || ""}, text));
 }
 
-async function post(url, body) {
-  const r = await fetch(url, {method: "POST", redirect: "error", body: JSON.stringify(body)});
-  if (!r.ok) throw new Error(`ntfy ${r.status}`);
+// One result event per attempt, so a late response cannot complete a retry.
+function relay(message) {
+  return new Promise((resolve, reject) => {
+    const id = crypto.randomUUID();
+    const name = "arbiter:result:" + id;
+    function finish(event) {
+      clearTimeout(timer);
+      document.removeEventListener(name, finish);
+      if (event?.detail === "ok") resolve();
+      else reject(new Error(event?.detail || (message.check
+        ? "请用 Firefox 打开，安装或更新 Arbiter 扩展，允许它访问本站后刷新。"
+        : "扩展未响应，回复可能已送达。")));
+    }
+    const timer = setTimeout(finish, message.check ? 5000 : 20000);
+    document.addEventListener(name, finish);
+    document.dispatchEvent(new CustomEvent("arbiter:relay", {
+      detail: JSON.stringify({id, message})
+    }));
+  });
 }
 
 function checkReply(reply) {
-  if (typeof reply !== "string" || !/^https:\/\/ntfy\.sh\/[A-Za-z0-9_-]+$/.test(reply))
+  if (typeof reply !== "string" || !/^https:\/\/ntfy\.sh\/arbiter-reply-[0-9a-f]{24}$/.test(reply))
     throw new Error("回复地址无效。");
+}
+
+// Once a reply exists, only retry that same reply. Delivery can succeed
+// even when the acknowledgement is lost.
+async function sendReply(url, reply, success, expired = () => false) {
+  const note = el("p");
+  const retry = el("button", {}, "重发同一份回复");
+  retry.hidden = true;
+  app.append(note, retry);
+  async function send() {
+    retry.disabled = true;
+    note.className = "";
+    note.textContent = "正在发送…";
+    if (expired()) {
+      note.className = "bad";
+      note.textContent = "请求已过期，不能重发。";
+      return;
+    }
+    try {
+      await relay({url, reply});
+      note.className = "ok";
+      note.textContent = success;
+      retry.hidden = true;
+    } catch (e) {
+      note.className = "bad";
+      note.textContent = "发送失败：" + e + " 请先到电脑上核实是否收到。";
+      retry.disabled = expired();
+      retry.hidden = false;
+    }
+  }
+  retry.onclick = send;
+  await send();
 }
 
 // #register=<ntfy reply URL>: create a passkey and send its public key.
@@ -94,15 +142,16 @@ async function register(reply) {
     el("h2", {}, "登记 passkey"),
     el("p", {}, `rpId：${location.hostname}`),
     el("p", {}, `公钥会发到：${reply}`));
+  await relay({check: true});
   const button = el("button", {}, "创建 passkey");
   app.append(button);
   button.onclick = async () => {
     button.disabled = true;
     try {
       const cred = await navigator.credentials.create({publicKey: {
-        rp: {id: location.hostname, name: "sudo-tiers"},
+        rp: {id: location.hostname, name: "Arbiter"},
         user: {id: crypto.getRandomValues(new Uint8Array(16)),
-               name: "sudo-tiers", displayName: "sudo-tiers"},
+               name: "Arbiter", displayName: "Arbiter"},
         challenge: crypto.getRandomValues(new Uint8Array(32)),
         pubKeyCredParams: [{type: "public-key", alg: -7}],
         authenticatorSelection: {residentKey: "required",
@@ -111,10 +160,10 @@ async function register(reply) {
       const spki = cred.response.getPublicKey();
       const fp = b64url(await crypto.subtle.digest("SHA-256", spki))
         .slice(0, 16);
-      await post(reply, {type: "register", credentialId: b64url(cred.rawId),
-                         publicKey: b64url(spki)});
-      status(`已发送。公钥指纹：${fp}`, "ok");
+      status(`公钥指纹：${fp}`);
       status("在主机终端核对这个指纹后再确认。");
+      await sendReply(reply, {type: "register", credentialId: b64url(cred.rawId),
+                              publicKey: b64url(spki)}, "公钥已发出。");
     } catch (e) {
       status(`失败：${e}`, "bad");
       button.disabled = false;
@@ -207,6 +256,7 @@ async function approve(packed) {
   showRequest(req, digest);
 
   const expired = () => Date.now() >= req.expires * 1000;
+  if (!expired()) await relay({check: true});
   if (expired()) return status("请求已过期，不能批准。", "bad");
 
   const yes = el("button", {}, "批准");
@@ -221,8 +271,7 @@ async function approve(packed) {
       if (expired()) throw new Error("请求已过期。");
       const body = approved ? await sign(req, digest) : {type: "reject", id: req.id};
       if (expired()) throw new Error("请求已过期。");
-      await post(req.reply, body);
-      status(approved ? "批准回复已发出。" : "拒绝回复已发出。", "ok");
+      await sendReply(req.reply, body, approved ? "批准回复已发出。" : "拒绝回复已发出。", expired);
     } catch (e) {
       status("回复失败：" + e, "bad");
       yes.disabled = no.disabled = expired();
@@ -238,6 +287,7 @@ async function main() {
   app.textContent = "没有请求。";
 }
 
+window.addEventListener("hashchange", () => location.reload());
 main().catch(e => { app.replaceChildren(); status(`出错：${e}`, "bad"); });
 </script>
 </body>
