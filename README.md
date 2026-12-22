@@ -11,4 +11,6 @@ Run `node --test test.mjs` with Node 24 to try both buttons offline.
 The tests use the page's script with a simulated browser, passkey and
 network. They use real compression and hashing.
 
-See the [original caller in uraj](https://github.com/wenxin-wang/uraj/tree/main/exp/sudo-tiers-approval_20261116).
+The walkthrough describes the design for signed approvals and rejections.
+This page and the [original prototype in uraj](https://github.com/wenxin-wang/uraj/tree/main/exp/sudo-tiers-approval_20261116)
+still use unsigned rejections.
