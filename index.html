@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- Approval page for sudo-tiers.  Requests travel in the URL fragment, which
+<!-- Arbiter approval page.  Requests travel in the URL fragment, which
      the browser never sends to the server.  The page shows the request,
      signs SHA-256 of its exact bytes with a passkey, and posts the assertion
      to the ntfy topic named inside the (signed) request. -->
@@ -9,13 +9,20 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>审批</title>
 <style>
-  body { font-family: system-ui, sans-serif; margin: 1em; max-width: 50em; }
-  pre { background: #f4f4f4; padding: .6em; white-space: pre-wrap;
-        word-break: break-all; }
-  button { font-size: 1.2em; padding: .5em 1.2em; margin: .3em .3em 0 0; }
-  .bad { color: #b00; }
-  .ok { color: #070; }
-  th { text-align: left; padding-right: 1em; vertical-align: top; }
+  body { max-width: 40em; margin: auto; padding: 0 1em 2em; color: #172435;
+         font: 1em/1.5 system-ui, sans-serif; overflow-wrap: anywhere; }
+  dt { font-weight: bold; white-space: break-spaces; }
+  dd { margin: 0; }
+  pre { background: #f1f5f9; padding: .6em; margin: .3em 0 1em;
+        white-space: break-spaces; font-size: 1rem; }
+  ol { padding-left: 3em; }
+  footer { border-top: 1px solid #ccd6e0; font-size: .9em; color: #415368; }
+  button { background: white; border: 1px solid #637487; border-radius: .4em;
+           padding: .6em 1.4em; margin: .5em .7em 0 0; font: inherit; }
+  button:first-child { background: #185194; color: white; border-color: #185194; }
+  button:disabled { opacity: .55; }
+  .bad { color: #a00; }
+  .ok { color: #075532; }
 </style>
 </head>
 <body>
@@ -149,6 +156,32 @@ function readRequest(raw) {
   return {id, expires, reply, allowCredentials, fields};
 }
 
+function showValue(value) {
+  if (typeof value === "string") return el("pre", {}, '"' + value + '"');
+  if (typeof value === "number") return el("pre", {}, String(value));
+
+  const items = el("ol");
+  for (const item of value) items.append(el("li", {}, showValue(item)));
+  return el("div", {}, el("small", {}, "列表（共 " + value.length + " 项）"), items);
+}
+
+function showRequest(req, digest) {
+  const list = el("dl");
+  for (const [name, value] of Object.entries(req.fields)) {
+    list.append(el("dt", {}, name), el("dd", {}, showValue(value)));
+  }
+  const until = new Date(req.expires * 1000).toLocaleString("zh-CN", {timeZoneName: "short"});
+  app.replaceChildren(
+    el("h2", {}, "审批请求"),
+    el("p", {}, "以下内容由请求方提供，未经核实。"),
+    list,
+    el("footer", {},
+      el("p", {}, "请求有效期至：" + until + " (" + req.expires + ")"),
+      el("p", {}, "请求标识：" + req.id),
+      el("p", {}, "回复地址：" + req.reply),
+      el("p", {}, "请求摘要（前 16 位）：" + b64url(digest).slice(0, 16))));
+}
+
 async function sign(req, digest) {
   const cred = await navigator.credentials.get({publicKey: {
     challenge: digest,
@@ -169,24 +202,9 @@ async function sign(req, digest) {
 async function approve(packed) {
   const raw = await inflate(unb64url(packed));
   const req = readRequest(raw);
-  const {fields} = req;
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", raw));
 
-  const rows = el("table");
-  const row = (k, v) => rows.append(el("tr", {}, el("th", {}, k),
-                                       el("td", {}, String(v))));
-  row("主机", fields.host);
-  row("用户", fields.user);
-  row("目录", fields.cwd);
-  row("有效期至", new Date(req.expires * 1000).toLocaleString());
-  row("请求 id", req.id);
-  row("hash", b64url(digest).slice(0, 16));
-  app.replaceChildren(el("h2", {}, fields.title || "审批请求"), rows);
-  if (fields.argv) app.append(el("h3", {}, "命令"),
-                           el("pre", {}, JSON.stringify(fields.argv)));
-  if (fields.script) app.append(el("h3", {}, "脚本"), el("pre", {}, fields.script));
-  if (fields.note) app.append(el("h3", {}, "请求方自述（未核实）"),
-                           el("pre", {}, fields.note));
+  showRequest(req, digest);
 
   const expired = () => Date.now() >= req.expires * 1000;
   if (expired()) return status("请求已过期，不能批准。", "bad");
