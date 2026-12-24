@@ -32,15 +32,31 @@ function b64url(bytes) {
 }
 
 function unb64url(s) {
-  s = s.replace(/-/g, "+").replace(/_/g, "/");
-  const bin = atob(s + "===".slice((s.length + 3) % 4));
-  return Uint8Array.from(bin, c => c.charCodeAt(0));
+  if (typeof s !== "string" || !/^[A-Za-z0-9_-]+$/.test(s))
+    throw new Error("base64url 编码无效。");
+  const bin = atob(s.replace(/-/g, "+").replace(/_/g, "/"));
+  const bytes = Uint8Array.from(bin, c => c.charCodeAt(0));
+  if (b64url(bytes) !== s) throw new Error("base64url 编码无效。");
+  return bytes;
 }
 
 async function inflate(bytes) {
   const stream = new Blob([bytes]).stream()
     .pipeThrough(new DecompressionStream("deflate-raw"));
-  return new Uint8Array(await new Response(stream).arrayBuffer());
+  // Bound the decompressed request, even when the link itself is short.
+  const reader = stream.getReader();
+  const raw = new Uint8Array(64 * 1024);
+  let size = 0;
+  while (true) {
+    const {done, value} = await reader.read();
+    if (done) return raw.subarray(0, size);
+    if (size + value.length > raw.length) {
+      await reader.cancel();
+      throw new Error("请求超过 64 KiB。");
+    }
+    raw.set(value, size);
+    size += value.length;
+  }
 }
 
 function el(tag, attrs, ...children) {
@@ -55,12 +71,18 @@ function status(text, cls) {
 }
 
 async function post(url, body) {
-  const r = await fetch(url, {method: "POST", body: JSON.stringify(body)});
+  const r = await fetch(url, {method: "POST", redirect: "error", body: JSON.stringify(body)});
   if (!r.ok) throw new Error(`ntfy ${r.status}`);
+}
+
+function checkReply(reply) {
+  if (typeof reply !== "string" || !/^https:\/\/ntfy\.sh\/[A-Za-z0-9_-]+$/.test(reply))
+    throw new Error("回复地址无效。");
 }
 
 // #register=<ntfy reply URL>: create a passkey and send its public key.
 async function register(reply) {
+  checkReply(reply);
   app.replaceChildren(
     el("h2", {}, "登记 passkey"),
     el("p", {}, `rpId：${location.hostname}`),
@@ -93,13 +115,46 @@ async function register(reply) {
   };
 }
 
+// JSON.parse keeps only the last occurrence of a repeated key. In a flat
+// object each colon outside strings must correspond to one distinct key.
+function readRequest(raw) {
+  const text = new TextDecoder("utf-8", {fatal: true, ignoreBOM: true}).decode(raw);
+  const req = JSON.parse(text);
+  if (!req || typeof req !== "object" || Array.isArray(req))
+    throw new Error("请求必须是一个 JSON 对象。");
+  const structure = text.replace(/"(?:[^"\\]|\\.)*"/g, "");
+  if (structure.split(":").length - 1 !== Object.keys(req).length)
+    throw new Error("请求中有重复字段或嵌套对象。");
+  // Don't let JSON.parse round a decimal or exponent to an integer.
+  if (/[-.]|\d[eE]/.test(structure))
+    throw new Error("数字只支持非负十进制整数。");
+
+  const {id, expires, reply, credentials, ...fields} = req;
+  if (typeof id !== "string" || !/^[A-Za-z0-9_-]+$/.test(id))
+    throw new Error("请求标识无效。");
+  if (!Number.isSafeInteger(expires) || !Number.isFinite(new Date(expires * 1000).getTime()))
+    throw new Error("到期时间无效。");
+  checkReply(reply);
+  if (!Array.isArray(credentials) || !credentials.length)
+    throw new Error("缺少已登记的通行密钥。");
+  const allowCredentials = credentials.map(value => ({type: "public-key", id: unb64url(value)}));
+  if (!Object.keys(fields).length) throw new Error("缺少审批内容。");
+  for (const [name, value] of Object.entries(fields)) {
+    if (!name.trim() || name.includes("\n") || name.includes("\r"))
+      throw new Error("字段名必须是非空的单行文字。");
+    if (typeof value === "string" || Number.isSafeInteger(value)) continue;
+    if (Array.isArray(value) && value.every(item => typeof item === "string")) continue;
+    throw new Error("只支持文本、文本列表和非负整数。");
+  }
+  return {id, expires, reply, allowCredentials, fields};
+}
+
 async function sign(req, digest) {
   const cred = await navigator.credentials.get({publicKey: {
     challenge: digest,
     rpId: location.hostname,
     userVerification: "required",
-    allowCredentials: (req.credentials || []).map(
-      id => ({type: "public-key", id: unb64url(id)})),
+    allowCredentials: req.allowCredentials,
   }});
   const r = cred.response;
   return {
@@ -113,24 +168,25 @@ async function sign(req, digest) {
 // #r=<base64url(deflate-raw(request JSON))>: show, then sign or reject.
 async function approve(packed) {
   const raw = await inflate(unb64url(packed));
-  const req = JSON.parse(new TextDecoder().decode(raw));
+  const req = readRequest(raw);
+  const {fields} = req;
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", raw));
 
   const rows = el("table");
   const row = (k, v) => rows.append(el("tr", {}, el("th", {}, k),
                                        el("td", {}, String(v))));
-  row("主机", req.host);
-  row("用户", req.user);
-  row("目录", req.cwd);
+  row("主机", fields.host);
+  row("用户", fields.user);
+  row("目录", fields.cwd);
   row("有效期至", new Date(req.expires * 1000).toLocaleString());
   row("请求 id", req.id);
   row("hash", b64url(digest).slice(0, 16));
-  app.replaceChildren(el("h2", {}, req.title || "审批请求"), rows);
-  if (req.argv) app.append(el("h3", {}, "命令"),
-                           el("pre", {}, JSON.stringify(req.argv)));
-  if (req.script) app.append(el("h3", {}, "脚本"), el("pre", {}, req.script));
-  if (req.note) app.append(el("h3", {}, "请求方自述（未核实）"),
-                           el("pre", {}, req.note));
+  app.replaceChildren(el("h2", {}, fields.title || "审批请求"), rows);
+  if (fields.argv) app.append(el("h3", {}, "命令"),
+                           el("pre", {}, JSON.stringify(fields.argv)));
+  if (fields.script) app.append(el("h3", {}, "脚本"), el("pre", {}, fields.script));
+  if (fields.note) app.append(el("h3", {}, "请求方自述（未核实）"),
+                           el("pre", {}, fields.note));
 
   const expired = () => Date.now() >= req.expires * 1000;
   if (expired()) return status("请求已过期，不能批准。", "bad");
@@ -158,6 +214,7 @@ async function approve(packed) {
 
 async function main() {
   const params = new URLSearchParams(location.hash.slice(1));
+  if (params.size > 1) throw new Error("每次只能处理一个请求。");
   if (params.has("register")) return register(params.get("register"));
   if (params.has("r")) return approve(params.get("r"));
   app.textContent = "没有请求。";
