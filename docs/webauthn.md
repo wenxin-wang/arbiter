@@ -12,7 +12,7 @@ WebAuthn（Web Authentication，网页身份验证）是浏览器提供给网页
 
 ## 第一次，电脑怎么知道该信哪把公钥？
 
-[登记页面](https://github.com/wenxin-wang/arbiter/blob/d40fd0db60882e39fbf276cfa6b173001fe34751/index.html#L141-L168)调用 `navigator.credentials.create()`，请浏览器创建通行密钥。负责生成密钥、
+[登记页面](../index.html)调用 `navigator.credentials.create()`，请浏览器创建通行密钥。负责生成密钥、
 保管私钥和签名的组件叫**认证器**。在这个例子里，手机上的通行密钥管理器承担这个角色。
 
 认证器为 `arbiter.wenxinwang.me` 创建一对密钥，给这份凭据分配一个编号。
@@ -71,7 +71,7 @@ sequenceDiagram
     C->>C: 找出公钥和请求原文，验签并核对决定
 ```
 
-[审批页面](https://github.com/wenxin-wang/arbiter/blob/d40fd0db60882e39fbf276cfa6b173001fe34751/index.html#L236-L263)调用的是 `navigator.credentials.get()`。浏览器返回的这份签名证明叫
+[审批页面](../index.html)调用的是 `navigator.credentials.get()`。浏览器返回的这份签名证明叫
 **断言**（assertion）。要看懂电脑怎么检查它，只需先看签名覆盖的两部分。
 
 | 谁提供 | 数据里有什么 | 电脑核对什么 |

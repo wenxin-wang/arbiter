@@ -24,7 +24,14 @@ function pack(input) {
 class Element {
   children = [];
   constructor(tag) { this.tag = tag; }
-  append(...items) { this.children.push(...items); }
+  append(...items) {
+    for (const item of items) if (item instanceof Element) item.parent = this;
+    this.children.push(...items);
+  }
+  remove() {
+    if (this.parent) this.parent.children = this.parent.children.filter(c => c !== this);
+    this.parent = null;
+  }
   replaceChildren(...items) { this.children = items; }
   set textContent(text) { this.replaceChildren(text); }
   get textContent() { return this.children.map(c => c.textContent ?? c).join(""); }
@@ -32,7 +39,8 @@ class Element {
 }
 
 async function openPage(packed = pack(demo), {
-  cancel, failPost, now = Date.now, onSign, register, missing, denied,
+  cancelOnce, failPost, now = Date.now, onSign, onPost, register, missing, denied,
+  spki = Uint8Array.of(3, 4).buffer,
   base = origin, framed = false,
 } = {}) {
   const app = new Element("div");
@@ -40,12 +48,12 @@ async function openPage(packed = pack(demo), {
   async function create({ publicKey }) {
     creates.push(publicKey);
     return { rawId: Uint8Array.of(1, 2).buffer,
-             response: { getPublicKey: () => Uint8Array.of(3, 4).buffer } };
+             response: { getPublicKey: () => spki } };
   }
   async function get({ publicKey }) {
     signs.push(publicKey);
     onSign?.();
-    if (cancel) throw new DOMException("Cancelled", "NotAllowedError");
+    if (cancelOnce && signs.length === 1) throw new DOMException("Cancelled", "NotAllowedError");
     return {
       rawId: Uint8Array.of(1, 2).buffer,
       response: {
@@ -57,6 +65,11 @@ async function openPage(packed = pack(demo), {
   }
   const document = Object.assign(new EventTarget(), {
     getElementById: () => app, createElement: tag => new Element(tag),
+  });
+  const checks = [];
+  document.addEventListener("arbiter:relay", event => {
+    if (JSON.parse(event.detail).message.check)
+      checks.push(app.textContent.includes("正在检查 Arbiter 扩展"));
   });
   const window = new EventTarget();
   window.top = framed ? {} : window;
@@ -73,6 +86,7 @@ async function openPage(packed = pack(demo), {
     TextEncoder, AbortSignal,
     async fetch(url, { method, body }) {
       posts.push({ url, method, body: JSON.parse(body) });
+      onPost?.();
       if (failPost && posts.length === 1) return new Response(null, { status: 503 });
       return Response.json({ id: "sent", topic: new URL(url).pathname.slice(1), message: body });
     },
@@ -88,7 +102,7 @@ async function openPage(packed = pack(demo), {
   });
   const buttons = () => app.nodes.filter(e => e.tag === "button" && !e.disabled && !e.hidden);
   return {
-    app, signs, creates, posts, buttons,
+    app, signs, creates, posts, buttons, checks,
     click: name => buttons().find(b => b.textContent === name).onclick(),
     hasStatus: cls => app.nodes.some(e => e.className?.split(/\s+/).includes(cls)),
   };
@@ -191,6 +205,15 @@ test("also checks the destination before registration", async () => {
   assert.equal(page.buttons().length, 0);
 });
 
+test("registration reports a missing public key and restores the button", async () => {
+  const page = await openPage(demo.reply, { register: true, spki: null });
+  await page.click("创建 passkey");
+  assert.match(page.app.textContent, /未取得公钥。/);
+  assert.ok(page.hasStatus("bad"));
+  assert.deepEqual(page.buttons().map(b => b.textContent), ["创建 passkey"]);
+  assert.equal(page.posts.length, 0);
+});
+
 for (const button of ["批准", "拒绝"]) {
   for (const when of ["before clicking", "while signing"]) {
     test(button + " stops if the request expires " + when, async () => {
@@ -207,6 +230,32 @@ for (const button of ["批准", "拒绝"]) {
     });
   }
 
+  test(button + " expires just before the first send", async () => {
+    const deadline = demo.expires * 1000;
+    let clock = 0;
+    const page = await openPage(undefined, {
+      // The check after signing passes, then the send hits the deadline.
+      now: () => clock++, onSign: () => { clock = deadline - 1; },
+    });
+    await page.click(button);
+    assert.equal(page.posts.length, 0);
+    assert.equal(page.signs.length, 1);
+    assert.match(page.app.textContent, /请求已过期，不能发送。/);
+  });
+
+  test(button + " expires during a failed send", async () => {
+    let clock = demo.expires * 1000 - 1;
+    const page = await openPage(undefined, {
+      failPost: true, now: () => clock, onPost: () => { clock++; },
+    });
+    await page.click(button);
+    assert.equal(page.posts.length, 1);
+    assert.match(page.app.textContent, /请先到电脑上核实是否收到。/);
+    assert.match(page.app.textContent, /请求已过期，不能重发。/);
+    const retry = page.app.nodes.find(e => e.tag === "button" && e.textContent === "重发同一份回复");
+    assert.ok(!retry || retry.hidden);
+  });
+
   test(button + " cannot be resent after expiry", async () => {
     let clock = demo.expires * 1000 - 1;
     const page = await openPage(undefined, { failPost: true, now: () => clock });
@@ -214,32 +263,54 @@ for (const button of ["批准", "拒绝"]) {
     clock++;
     await page.click("重发同一份回复");
     assert.equal(page.posts.length, 1);
-    assert.match(page.app.textContent, /已过期/);
+    assert.match(page.app.textContent, /请求已过期，不能重发。/);
   });
 
-  test(button + " cancellation leaves the choice open", async () => {
-    const page = await openPage(undefined, { cancel: true });
+  test(button + " clears the cancellation error on a successful retry", async () => {
+    const page = await openPage(undefined, { cancelOnce: true });
     await page.click(button);
     assert.equal(page.signs.length, 1);
     assert.equal(page.posts.length, 0);
     assert.ok(page.hasStatus("bad"));
     assert.equal(page.buttons().length, 2);
+    await page.click(button);
+    assert.equal(page.posts.length, 1);
+    assert.ok(page.hasStatus("ok"));
+    assert.ok(!page.hasStatus("bad"));
+    assert.doesNotMatch(page.app.textContent, /回复失败/);
   });
 }
+
+test("both flows show the extension check only while it is pending", async () => {
+  for (const register of [false, true]) {
+    const page = await openPage(register ? demo.reply : pack(demo), { register });
+    assert.deepEqual(page.checks, [true]);
+    assert.doesNotMatch(page.app.textContent, /正在检查/);
+  }
+});
 
 for (const [reason, options] of [
   ["missing extension", { missing: true }],
   ["missing permission", { denied: true }],
   ["iframe", { framed: true }],
   ["subpath", { base: origin + "other" }],
+  ["query string", { base: origin + "?other" }],
   ["other origin", { base: "https://example.test/" }],
 ]) {
   test("blocks both flows before using a passkey: " + reason, async () => {
     for (const register of [false, true]) {
       const page = await openPage(register ? demo.reply : pack(demo), { register, ...options });
       assert.ok(page.app.textContent.includes(demo.reply));
-      assert.match(page.app.textContent, options.denied ? /ntfy\.sh/ : /Firefox/);
-      assert.equal(page.buttons().length, 0);
+      if (options.missing || options.denied) {
+        assert.deepEqual(page.checks, [true]);
+        assert.match(page.app.textContent, options.denied ? /ntfy\.sh/ : /扩展未响应/);
+      } else {
+        assert.deepEqual(page.checks, []);
+        assert.match(page.app.textContent, options.framed ? /顶层页面/ : /根路径/);
+      }
+      assert.doesNotMatch(page.app.textContent, /正在检查/);
+      assert.ok(page.hasStatus("bad"));
+      assert.ok(!page.app.nodes.some(e => e.tag === "button"));
       assert.equal(page.posts.length, 0);
     }
   });

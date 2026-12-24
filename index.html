@@ -74,7 +74,9 @@ function el(tag, attrs, ...children) {
 }
 
 function status(text, cls) {
-  app.append(el("p", {className: cls || ""}, text));
+  const note = el("p", {className: cls || ""}, text);
+  app.append(note);
+  return note;
 }
 
 // One result event per attempt, so a late response cannot complete a retry.
@@ -98,6 +100,19 @@ function relay(message) {
   });
 }
 
+async function checkExtension() {
+  if (window !== window.top)
+    throw new Error("请在浏览器顶层页面打开链接，不能嵌入其他网页。");
+  if (location.href.split("#")[0] !== "https://arbiter.wenxinwang.me/")
+    throw new Error("请从 https://arbiter.wenxinwang.me/ 根路径打开链接。");
+  const note = status("正在检查 Arbiter 扩展…");
+  try {
+    await relay({check: true});
+  } finally {
+    note.remove();
+  }
+}
+
 function checkReply(reply) {
   if (typeof reply !== "string" || !/^https:\/\/ntfy\.sh\/arbiter-reply-[0-9a-f]{24}$/.test(reply))
     throw new Error("回复地址无效。");
@@ -112,15 +127,16 @@ async function sendReply(url, reply, success, expired = () => false) {
   const retry = el("button", {}, "重发同一份回复");
   retry.hidden = true;
   app.append(note, retry);
-  async function send() {
+  async function send(isRetry) {
     retry.disabled = true;
-    note.className = "";
-    note.textContent = "正在发送…";
     if (expired()) {
+      retry.hidden = true;
       note.className = "bad";
-      note.textContent = "请求已过期，不能重发。";
+      note.textContent = isRetry ? "请求已过期，不能重发。" : "请求已过期，不能发送。";
       return;
     }
+    note.className = "";
+    note.textContent = "正在发送…";
     try {
       await relay({url, reply});
       note.className = "ok";
@@ -129,12 +145,13 @@ async function sendReply(url, reply, success, expired = () => false) {
     } catch (e) {
       note.className = "bad";
       note.textContent = "发送失败：" + e + " 请先到电脑上核实是否收到。";
-      retry.disabled = expired();
-      retry.hidden = false;
+      retry.hidden = expired();
+      if (retry.hidden) note.textContent += "请求已过期，不能重发。";
+      else retry.disabled = false;
     }
   }
-  retry.onclick = send;
-  await send();
+  retry.onclick = () => send(true);
+  await send(false);
 }
 
 // #register=<ntfy reply URL>: create a passkey and send its public key.
@@ -144,7 +161,7 @@ async function register(reply) {
     el("h2", {}, "登记 passkey"),
     el("p", {}, `rpId：${location.hostname}`),
     el("p", {}, `公钥会发到：${reply}`));
-  await relay({check: true});
+  await checkExtension();
   const button = el("button", {}, "创建 passkey");
   app.append(button);
   button.onclick = async () => {
@@ -160,6 +177,7 @@ async function register(reply) {
                                  userVerification: "required"},
       }});
       const spki = cred.response.getPublicKey();
+      if (!spki) throw new Error("未取得公钥。");
       const fp = b64url(await crypto.subtle.digest("SHA-256", spki))
         .slice(0, 16);
       status(`公钥指纹：${fp}`);
@@ -264,17 +282,19 @@ async function approve(packed) {
   showRequest(req, digest);
 
   const expired = () => Date.now() >= req.expires * 1000;
-  if (!expired()) await relay({check: true});
+  if (!expired()) await checkExtension();
   if (expired()) return status("请求已过期，不能回复。", "bad");
 
   const yes = el("button", {}, "批准");
   const no = el("button", {}, "拒绝");
+  let error;
   app.append(el("p", {}, "批准和拒绝都需要用通行密钥确认。"), el("div", {}, yes, no));
   yes.onclick = () => respond("approve");
   no.onclick = () => respond("reject");
 
   async function respond(type) {
     yes.disabled = no.disabled = true;
+    error?.remove();
     try {
       if (expired()) throw new Error("请求已过期。");
       const body = await sign(req, type, challenges[type]);
@@ -282,7 +302,7 @@ async function approve(packed) {
       const sent = type === "approve" ? "批准回复已发出。" : "拒绝回复已发出。";
       await sendReply(req.reply, body, sent, expired);
     } catch (e) {
-      status("回复失败：" + e, "bad");
+      error = status("回复失败：" + e, "bad");
       yes.disabled = no.disabled = expired();
     }
   }
