@@ -9,7 +9,8 @@ const html = readFileSync(new URL("index.html", import.meta.url), "utf8");
 const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
 const demo = {
   id: "demo", expires: Math.floor(Date.now() / 1000) + 3600,
-  credentials: ["AQI"], reply: "https://ntfy.sh/example", host: "demo", user: "alice", cwd: "/", argv: ["ls"],
+  credentials: ["AQI"], reply: "https://ntfy.sh/example",
+  host: "demo", user: "alice", cwd: "/", argv: ["ls"],
 };
 
 function pack(input) {
@@ -27,7 +28,7 @@ class Element {
   get nodes() { return [this, ...this.children.flatMap(c => c.nodes ?? [])]; }
 }
 
-async function openPage(packed = pack(demo), { cancel, failPost, now = Date.now, onSign } = {}) {
+async function openPage(packed = pack(demo), { cancel, failPost, now = Date.now, onSign, register } = {}) {
   const app = new Element("div");
   const signs = [], posts = [];
   async function get({ publicKey }) {
@@ -52,7 +53,7 @@ async function openPage(packed = pack(demo), { cancel, failPost, now = Date.now,
   await runInNewContext(script, {
     Date: class extends Date { static now() { return now(); } },
     atob, btoa, Blob, crypto, DecompressionStream, Response, TextDecoder, URLSearchParams,
-    location: { hostname: "example.test", hash: "#r=" + packed },
+    location: { hostname: "example.test", hash: (register ? "#register=" : "#r=") + packed },
     document: { getElementById: () => app, createElement: tag => new Element(tag) },
     navigator: { credentials: { get } }, fetch,
   });
@@ -91,6 +92,48 @@ test("rejection posts only the decision and id without signing", async () => {
     url: demo.reply, method: "POST", body: { type: "reject", id: "demo" },
   }]);
   assert.match(page.app.textContent, /回复已发出/);
+});
+
+// With a lossy decoder this would be accepted as a string containing U+FFFD.
+const invalidText = Buffer.concat([Buffer.from('{"extra":"'), Buffer.from([255]),
+                                   Buffer.from('",' + JSON.stringify(demo).slice(1))]);
+const duplicate = '{"\\u0069d":"other",' + JSON.stringify(demo).slice(1);
+for (const [reason, packed] of [
+  ["corrupt deflate", "_w"],
+  ["broken JSON", pack("{")],
+  ["invalid UTF-8", deflateRawSync(invalidText).toString("base64url")],
+  ["large request", pack({ ...demo, text: "x".repeat(65536) })],
+  ["empty name", pack({ ...demo, "": "x" })],
+  ["missing content", pack({id: demo.id, expires: demo.expires, credentials: demo.credentials, reply: demo.reply})],
+  ["multiple requests", pack(demo) + "&r=" + pack(demo)],
+  ["empty credential list", pack({ ...demo, credentials: [] })],
+  ["malformed credential", pack({ ...demo, credentials: ["!"] })],
+  ["unexpected destination", pack({ ...demo, reply: "https://example.org/example" })],
+  ["rounded decimal", pack('{"n":1.0000000000000001,' + JSON.stringify(demo).slice(1))],
+  ["duplicate key after unescaping", pack(duplicate)],
+  ["expired request", pack({ ...demo, expires: 1 })],
+  ...["id", "expires", "credentials", "reply"].map(key =>
+    ["missing " + key, pack({ ...demo, [key]: undefined })]),
+  ["numeric id", pack({ ...demo, id: 1 })],
+  ["string expiry", pack({ ...demo, expires: String(demo.expires) })],
+  ["non-string credential", pack({ ...demo, credentials: [1] })],
+  ["non-string reply", pack({ ...demo, reply: [demo.reply] })],
+  ...[{}, null, true, -1, 1.5, 2 ** 53, ["a", 1]].map(value =>
+    ["invalid detail " + JSON.stringify(value), pack({ ...demo, extra: value })]),
+]) {
+  test("blocks " + reason, async () => {
+    const page = await openPage(packed);
+    assert.ok(page.hasStatus("bad"));
+    assert.equal(page.buttons().length, 0);
+    assert.equal(page.signs.length, 0);
+    assert.equal(page.posts.length, 0);
+  });
+}
+
+test("also checks the destination before registration", async () => {
+  const page = await openPage("https://example.org/topic", { register: true });
+  assert.ok(page.hasStatus("bad"));
+  assert.equal(page.buttons().length, 0);
 });
 
 for (const when of ["before clicking", "while signing"]) {
