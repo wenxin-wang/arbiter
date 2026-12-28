@@ -93,12 +93,28 @@ async function register(reply) {
   };
 }
 
+async function sign(req, digest) {
+  const cred = await navigator.credentials.get({publicKey: {
+    challenge: digest,
+    rpId: location.hostname,
+    userVerification: "required",
+    allowCredentials: (req.credentials || []).map(
+      id => ({type: "public-key", id: unb64url(id)})),
+  }});
+  const r = cred.response;
+  return {
+    type: "approve", id: req.id, credentialId: b64url(cred.rawId),
+    authenticatorData: b64url(r.authenticatorData),
+    clientDataJSON: b64url(r.clientDataJSON),
+    signature: b64url(r.signature)
+  };
+}
+
 // #r=<base64url(deflate-raw(request JSON))>: show, then sign or reject.
 async function approve(packed) {
   const raw = await inflate(unb64url(packed));
   const req = JSON.parse(new TextDecoder().decode(raw));
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", raw));
-  const expired = Date.now() / 1000 > req.expires;
 
   const rows = el("table");
   const row = (k, v) => rows.append(el("tr", {}, el("th", {}, k),
@@ -115,48 +131,29 @@ async function approve(packed) {
   if (req.script) app.append(el("h3", {}, "脚本"), el("pre", {}, req.script));
   if (req.note) app.append(el("h3", {}, "请求方自述（未核实）"),
                            el("pre", {}, req.note));
-  if (expired) {
-    status("已过期，不能批准。", "bad");
-    return;
-  }
+
+  const expired = () => Date.now() >= req.expires * 1000;
+  if (expired()) return status("请求已过期，不能批准。", "bad");
 
   const yes = el("button", {}, "批准");
   const no = el("button", {}, "拒绝");
   app.append(el("div", {}, yes, no));
-  const done = () => { yes.disabled = no.disabled = true; };
+  yes.onclick = () => respond(true);
+  no.onclick = () => respond(false);
 
-  yes.onclick = async () => {
-    done();
+  async function respond(approved) {
+    yes.disabled = no.disabled = true;
     try {
-      const cred = await navigator.credentials.get({publicKey: {
-        challenge: digest,
-        rpId: location.hostname,
-        userVerification: "required",
-        allowCredentials: (req.credentials || []).map(
-          id => ({type: "public-key", id: unb64url(id)})),
-      }});
-      const r = cred.response;
-      await post(req.reply, {
-        type: "approve", id: req.id, credentialId: b64url(cred.rawId),
-        authenticatorData: b64url(r.authenticatorData),
-        clientDataJSON: b64url(r.clientDataJSON),
-        signature: b64url(r.signature)});
-      status("已批准。", "ok");
+      if (expired()) throw new Error("请求已过期。");
+      const body = approved ? await sign(req, digest) : {type: "reject", id: req.id};
+      if (expired()) throw new Error("请求已过期。");
+      await post(req.reply, body);
+      status(approved ? "批准回复已发出。" : "拒绝回复已发出。", "ok");
     } catch (e) {
-      status(`失败：${e}`, "bad");
-      yes.disabled = no.disabled = false;
+      status("回复失败：" + e, "bad");
+      yes.disabled = no.disabled = expired();
     }
-  };
-  no.onclick = async () => {
-    done();
-    try {
-      await post(req.reply, {type: "reject", id: req.id});
-      status("已拒绝。", "ok");
-    } catch (e) {
-      status(`失败：${e}`, "bad");
-      yes.disabled = no.disabled = false;
-    }
-  };
+  }
 }
 
 async function main() {
