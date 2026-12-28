@@ -100,9 +100,9 @@ async function register(reply) {
     button.disabled = true;
     try {
       const cred = await navigator.credentials.create({publicKey: {
-        rp: {id: location.hostname, name: "sudo-tiers"},
+        rp: {id: location.hostname, name: "Arbiter"},
         user: {id: crypto.getRandomValues(new Uint8Array(16)),
-               name: "sudo-tiers", displayName: "sudo-tiers"},
+               name: "Arbiter", displayName: "Arbiter"},
         challenge: crypto.getRandomValues(new Uint8Array(32)),
         pubKeyCredParams: [{type: "public-key", alg: -7}],
         authenticatorSelection: {residentKey: "required",
