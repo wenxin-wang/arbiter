@@ -10,7 +10,7 @@ const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
 const demo = {
   id: "demo", expires: Math.floor(Date.now() / 1000) + 3600,
   credentials: ["AQI"], reply: "https://ntfy.sh/example",
-  host: "demo", user: "alice", cwd: "/", argv: ["ls"],
+  目标: "测试机甲",
 };
 
 function pack(input) {
@@ -64,6 +64,39 @@ async function openPage(packed = pack(demo), { cancel, failPost, now = Date.now,
     hasStatus: cls => app.nodes.some(e => e.className?.split(/\s+/).includes(cls)),
   };
 }
+
+test("shows the target from the request", async () => {
+  const page = await openPage();
+  assert.match(page.app.textContent, /目标/);
+  assert.match(page.app.textContent, /测试机甲/);
+  assert.match(page.app.textContent, /未经核实/);
+  assert.ok(page.app.textContent.includes(demo.reply));
+});
+
+test("shows a changed target, long multiline text, markup, lists and integers literally", async () => {
+  const details = {
+    目标: "测试机乙", 用途: "读取日志: " + "x".repeat(4096) + "\n<b>literal</b>",
+    步骤: ["inspect", "repair"], 次数: 0, 编号: Number.MAX_SAFE_INTEGER,
+  };
+  const page = await openPage(pack({ ...demo, ...details }));
+  const text = page.app.textContent;
+  assert.doesNotMatch(text, /测试机甲/);
+  for (const [key, value] of Object.entries(details)) {
+    assert.ok(text.includes(key), "missing label " + key);
+    for (const item of [value].flat())
+      assert.ok(text.includes(item), "missing value for " + key);
+  }
+  assert.equal(page.buttons().length, 2);
+});
+
+test("keeps ordinary formatting and separates list items", async () => {
+  const note = "a\t😀\u00a0b\n\n第二行";
+  const page = await openPage(pack({ ...demo, note, argv: ["A", "א", "ב", "B"] }));
+  assert.ok(page.app.textContent.includes(note));
+  const items = page.app.nodes.filter(e => e.tag === "li");
+  assert.deepEqual(items.map(e => e.textContent), ['"A"', '"א"', '"ב"', '"B"']);
+  assert.equal(page.buttons().length, 2);
+});
 
 test("approval signs the exact JSON bytes and posts the assertion", async () => {
   const raw = JSON.stringify({ ...demo, credentials: ["AQI", "-_8"] }, null, 2) + "\n";
