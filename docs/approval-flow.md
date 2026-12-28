@@ -121,7 +121,7 @@ sequenceDiagram
 
 ## 对照代码读一次回传
 
-下面的链接指向与本文配套的[网页和扩展代码](https://github.com/wenxin-wang/arbiter/pull/6)。
+配套的网页和 Firefox 扩展代码都在本仓库中。
 
 调用方用 12 个随机字节生成 24 个小写十六进制字符，接在 `https://ntfy.sh/arbiter-reply-`
 后面。登记时，链接直接带这个地址。审批时，地址在请求的 `reply` 字段里，和转交条件一起签名。
@@ -131,12 +131,12 @@ sequenceDiagram
 页面和调用方都把它放在原始 JSON 字节之前，再对整体计算 SHA-256。
 页面上供你核对的请求摘要始终只取请求原文，跟你点哪个按钮无关。
 
-1. [网页](https://github.com/wenxin-wang/arbiter/blob/d40fd0db60882e39fbf276cfa6b173001fe34751/index.html)的 `register()` 和 `approve()` 在显示操作按钮前先检查扩展和权限。
+1. [网页](../index.html)的 `register()` 和 `approve()` 在显示操作按钮前先检查扩展和权限。
    如果提示找不到扩展，检查 Firefox 里的安装状态和网站访问权限，再刷新页面。
 2. 网页用 `sendReply()` 保留这份回复。每次发送时，`relay()` 给这次尝试分配一个编号，
-   [内容脚本](https://github.com/wenxin-wang/arbiter/blob/d40fd0db60882e39fbf276cfa6b173001fe34751/extension/bridge.js)把消息交给扩展后台，再按编号把结果送回网页。
+   [内容脚本](../extension/bridge.js)把消息交给扩展后台，再按编号把结果送回网页。
    这个编号只用来区分重试，跟电脑用来验签的请求编号无关。
-3. [扩展后台](https://github.com/wenxin-wang/arbiter/blob/d40fd0db60882e39fbf276cfa6b173001fe34751/extension/relay.js)只接收来自 `https://arbiter.wenxinwang.me/` 顶层页面的消息。
+3. [扩展后台](../extension/relay.js)只接收来自 `https://arbiter.wenxinwang.me/` 顶层页面的消息。
    它检查回复频道和字段，只转发登记、批准、拒绝三种回复，整份 JSON 最多 4096 字节。
    它不跟随重定向，等候 ntfy 最多 15 秒，收到消息编号且频道和正文都对得上才报告成功。
 
