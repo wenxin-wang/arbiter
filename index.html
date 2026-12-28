@@ -137,7 +137,7 @@ function readRequest(raw) {
   checkReply(reply);
   if (!Array.isArray(credentials) || !credentials.length)
     throw new Error("缺少已登记的通行密钥。");
-  const allowCredentials = credentials.map(value => ({type: "public-key", id: unb64url(value)}));
+  const credentialIds = credentials.map(value => unb64url(value));
   if (!Object.keys(fields).length) throw new Error("缺少审批内容。");
   for (const [name, value] of Object.entries(fields)) {
     if (!name.trim() || name.includes("\n") || name.includes("\r"))
@@ -146,7 +146,7 @@ function readRequest(raw) {
     if (Array.isArray(value) && value.every(item => typeof item === "string")) continue;
     throw new Error("只支持文本、文本列表和非负整数。");
   }
-  return {id, expires, reply, allowCredentials, fields};
+  return {id, expires, reply, credentialIds, fields};
 }
 
 async function sign(req, digest) {
@@ -154,7 +154,7 @@ async function sign(req, digest) {
     challenge: digest,
     rpId: location.hostname,
     userVerification: "required",
-    allowCredentials: req.allowCredentials,
+    allowCredentials: req.credentialIds.map(id => ({type: "public-key", id})),
   }});
   const r = cred.response;
   return {
